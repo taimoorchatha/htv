@@ -12,6 +12,9 @@ dist/
 venv/
 pip-wheel-metadata/
 
+# AI agent config
+CLAUDE.md
+
 # Editor / tooling
 .vscode/
 .idea/
