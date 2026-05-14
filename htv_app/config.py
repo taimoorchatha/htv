@@ -102,8 +102,15 @@ class AppConfig:
     refresh_interval: float = 2.0
     ai_title_interval: float = 3.0
     active_mtime_window_sec: int = 90
+    # Legacy: shelling out to an AI CLI. Still parsed for backward-compat but
+    # the `?` ask flow now uses ai_provider + ai_model + ai_api_key directly.
     ai_command: list[str] = field(default_factory=list)
     ai_timeout: int = 45
+    # Direct-API config for the `?` ask flow. v1 supports "anthropic" only.
+    ai_provider: str = "anthropic"
+    ai_model: str = "claude-haiku-4-5"
+    # Empty = fall back to provider's standard env var (e.g. ANTHROPIC_API_KEY)
+    ai_api_key: str = ""
     focus_command: list[str] = field(default_factory=list)
     new_tab_command: list[str] = field(default_factory=list)
     harnesses: list[HarnessConfig] = field(default_factory=list)
@@ -152,6 +159,9 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
         active_mtime_window_sec=int(app.get("active_mtime_window_sec", 90)),
         ai_command=list(ai.get("command") or []),
         ai_timeout=int(ai.get("timeout", 45)),
+        ai_provider=str(ai.get("provider", "anthropic")),
+        ai_model=str(ai.get("model", "claude-haiku-4-5")),
+        ai_api_key=str(ai.get("api_key", "")),
         focus_command=list(focus.get("command") or []),
         new_tab_command=list(new_tab.get("command") or []),
         harnesses=harnesses,
