@@ -20,13 +20,14 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from .adapters import Adapter, get_adapter_cls
-from .config import AppConfig
+from .config import AppConfig, XDG_CONFIG_HOME
 from .proc import ProcIndex
 from .session import SessionRow
 from . import sidecar, tmux_util
 
 
 TAB_ALL = "all"
+_ASK_CONSENT_PATH = os.path.join(XDG_CONFIG_HOME, "htv", "ask-consent")
 
 
 # ---- State ---------------------------------------------------------------
@@ -332,7 +333,7 @@ def _draw_footer(stdscr, state: State, pairs: dict[str, int], h: int, w: int) ->
             bits.append("tags: " + " ".join("#" + t for t in state.rows[state.sel].tags))
         status = " · ".join(bits)
     stdscr.addnstr(h - 2, 0, status.ljust(w - 1), w - 1, curses.color_pair(pairs["_footer"]))
-    foot_text = " ↑↓ nav · ⏎ resume · t tmux · v view · / search · r rename · # tags · F filter · a active · 1-4 · K kill · q quit "
+    foot_text = " ↑↓ nav · ⏎ resume · t tmux · v view · / search · ? AI search · r rename · # tags · F filter · a active · 1-4 · K kill · q quit "
     foot = _marquee(foot_text, w - 1, time.time())
     stdscr.addnstr(h - 1, 0, foot, w - 1, curses.A_REVERSE)
 
@@ -902,6 +903,178 @@ def _handle_kill(stdscr, state: State) -> None:
         state.msg = f"· kill failed: {e}"
 
 
+def _ensure_ask_consent(stdscr, state: State) -> bool:
+    """Gate the `?` AI search behind a one-time opt-in.
+
+    Returns True if the user has consented (now or previously).
+    Returns False if they declined or have no API key.
+    """
+    api_key = state.cfg.ai_api_key or os.environ.get("ANTHROPIC_API_KEY", "")
+    if not api_key:
+        state.msg = "· no API key — set ANTHROPIC_API_KEY or [ai] api_key in config"
+        return False
+    if os.path.exists(_ASK_CONSENT_PATH):
+        return True
+    ok = _confirm(stdscr,
+        "? sends session metadata (titles, cwds, first prompts) to Anthropic. Allow?")
+    if not ok:
+        state.msg = "· AI search declined"
+        return False
+    try:
+        os.makedirs(os.path.dirname(_ASK_CONSENT_PATH), exist_ok=True)
+        with open(_ASK_CONSENT_PATH, "w") as f:
+            f.write("opted-in\n")
+    except OSError:
+        pass  # consent granted in memory; file write is best-effort
+    return True
+
+
+def _draw_modal_box(stdscr, title: str, lines: list[str], sel: int = -1) -> tuple[int, int, int]:
+    """Draw a centered modal box. Returns (y0, x0, box_w) for callers that
+    need to add a cursor or extra content after drawing."""
+    h, w = stdscr.getmaxyx()
+    inner_w = max(50, max((len(ln) for ln in lines), default=0) + 2)
+    box_w = min(w - 4, inner_w + 2)
+    box_h = len(lines) + 3
+    y0 = max(0, (h - box_h) // 2)
+    x0 = max(0, (w - box_w) // 2)
+    header = f"╭─ {title} " + "─" * max(0, box_w - len(title) - 4) + "╮"
+    try:
+        stdscr.addnstr(y0, x0, header, box_w, curses.A_REVERSE | curses.A_BOLD)
+        for i, line in enumerate(lines):
+            attr = curses.A_REVERSE
+            if i == sel:
+                attr |= curses.A_BOLD | curses.A_UNDERLINE
+            stdscr.addnstr(y0 + 1 + i, x0, "│ " + line.ljust(box_w - 3) + "│", box_w, attr)
+        stdscr.addnstr(y0 + 1 + len(lines), x0, "│" + " " * (box_w - 2) + "│", box_w, curses.A_REVERSE)
+        stdscr.addnstr(y0 + 2 + len(lines), x0, "╰" + "─" * (box_w - 2) + "╯", box_w, curses.A_REVERSE)
+    except curses.error:
+        pass
+    return y0, x0, box_w
+
+
+def _ask_query_input(stdscr, state: State) -> str:
+    """Modal text input for the AI search query. Returns query or "" on cancel."""
+    buf: list[str] = []
+    curses.curs_set(1)
+    stdscr.nodelay(False)
+    try:
+        while True:
+            query_str = "".join(buf)
+            lines = ["", f"  Query: {query_str}", "", "  Enter to search · Esc to cancel"]
+            y0, x0, box_w = _draw_modal_box(stdscr, "AI search", lines)
+            # Place cursor at end of query text
+            cur_y = y0 + 2
+            cur_x = x0 + 2 + len("  Query: ") + len(query_str)
+            try:
+                stdscr.move(cur_y, min(cur_x, x0 + box_w - 2))
+            except curses.error:
+                pass
+            stdscr.refresh()
+            c = stdscr.getch()
+            if c in (10, 13, curses.KEY_ENTER):
+                return query_str.strip()
+            if c == 27:
+                return ""
+            if c in (curses.KEY_BACKSPACE, 127, 8):
+                if buf:
+                    buf.pop()
+            elif 32 <= c < 127:
+                buf.append(chr(c))
+    finally:
+        curses.curs_set(0)
+        stdscr.nodelay(True)
+
+
+def _ask_results_modal(stdscr, state: State, matches, rows_by_sid, status: str) -> None:
+    """Modal picker for AI search results. Jumps to selected session or dismisses."""
+    if not matches:
+        lines = ["", "  No matching sessions found.", "", f"  {status}", "", "  Esc to close"]
+        _draw_modal_box(stdscr, "AI search", lines)
+        stdscr.refresh()
+        stdscr.nodelay(False)
+        stdscr.getch()  # any key dismisses
+        stdscr.nodelay(True)
+        return
+    sel = 0
+    stdscr.nodelay(False)
+    try:
+        while True:
+            lines = [""]
+            for i, m in enumerate(matches):
+                row = rows_by_sid.get(m.sid)
+                cwd = row.cwd.replace(os.path.expanduser("~"), "~") if row else "?"
+                prefix = "▸ " if i == sel else "  "
+                lines.append(f"{prefix}{m.sid}  {cwd}")
+                lines.append(f"    {m.reason}")
+            lines += ["", f"  {status}", "  ↑↓ pick · ⏎ jump · v view · Esc cancel"]
+            _draw_modal_box(stdscr, "AI search", lines, sel=-1)
+            stdscr.refresh()
+            c = stdscr.getch()
+            if c in (27, ord('q')):
+                return
+            if c in (curses.KEY_UP, ord('k')):
+                sel = max(0, sel - 1)
+            elif c in (curses.KEY_DOWN, ord('j')):
+                sel = min(len(matches) - 1, sel + 1)
+            elif c in (curses.KEY_ENTER, 10, 13):
+                row = rows_by_sid.get(matches[sel].sid)
+                if row:
+                    with state.lock:
+                        # Jump main view to this session
+                        try:
+                            idx = state.rows_all.index(row)
+                            state.rows = list(state.rows_all)
+                            state.sel = idx
+                        except ValueError:
+                            pass
+                    state.msg = f"· jumped to {matches[sel].sid}"
+                return
+            elif c == ord('v'):
+                row = rows_by_sid.get(matches[sel].sid)
+                if row:
+                    adapter = state.adapters.get(row.harness)
+                    if adapter:
+                        pairs = _init_colors(state.cfg)
+                        _tail_view(stdscr, state, pairs, row)
+    finally:
+        stdscr.nodelay(True)
+
+
+def _handle_ask(stdscr, state: State) -> None:
+    """? key: AI-powered semantic search via a centered modal."""
+    if not _ensure_ask_consent(stdscr, state):
+        return
+    query = _ask_query_input(stdscr, state)
+    if not query:
+        state.msg = "· cancelled"
+        return
+
+    # Show "thinking" in the modal while the API call blocks.
+    lines = ["", f"  asking {state.cfg.ai_model}…", ""]
+    _draw_modal_box(stdscr, "AI search", lines)
+    stdscr.refresh()
+
+    from .ask import ask, estimate_cost_usd, log_query
+    api_key = state.cfg.ai_api_key or os.environ.get("ANTHROPIC_API_KEY", "")
+    with state.lock:
+        all_rows = list(state.rows_all)
+    response = ask(query, all_rows, state.cfg.ai_model, api_key)
+    log_query(query, response, len(all_rows))
+
+    if response.error:
+        state.msg = f"· AI error: {response.error}"
+        return
+
+    rows_by_sid = {r.sid[:8]: r for r in all_rows}
+    cost = estimate_cost_usd(response.tokens_in, response.tokens_out, state.cfg.ai_model)
+    cost_str = f" · ~${cost:.3f}" if cost else ""
+    status = (f"{len(response.matches)} match(es) · "
+              f"{response.tokens_in}+{response.tokens_out} tok · "
+              f"{response.latency_ms}ms{cost_str}")
+    _ask_results_modal(stdscr, state, response.matches, rows_by_sid, status)
+
+
 def _tui(stdscr, cfg: AppConfig) -> Optional[tuple[str, Any]]:
     curses.curs_set(0)
     pairs = _init_colors(cfg)
@@ -972,6 +1145,8 @@ def _event_loop(stdscr, state, pairs, tab_order, tab_keys) -> Optional[tuple[str
             _handle_tag_filter(stdscr, state)
         elif c == ord('/'):
             _handle_search(stdscr, state)
+        elif c == ord('?'):
+            _handle_ask(stdscr, state)
         elif c == 27:  # Esc — clear search → tag → (none)
             if state.search_query:
                 state.search_query = ""
