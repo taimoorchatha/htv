@@ -14,6 +14,7 @@ pip-wheel-metadata/
 
 # AI agent config
 CLAUDE.md
+.claude/
 
 # Editor / tooling
 .vscode/
