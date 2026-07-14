@@ -24,7 +24,7 @@ from .adapters import Adapter, get_adapter_cls
 from .config import AppConfig, XDG_CONFIG_HOME
 from .proc import ProcIndex
 from .session import SessionRow
-from . import sidecar, tmux_util
+from . import grep, sidecar, tmux_util
 
 
 TAB_ALL = "all"
@@ -55,6 +55,8 @@ class State:
     tag_filter: str = ""        # "" = no tag filter active
     search_query: str = ""      # "" = no fuzzy search (committed)
     search_mode: bool = False   # True when user is typing in the search box
+    content_query: str = ""     # "" = no content grep active
+    content_hits: dict[str, str] = field(default_factory=dict)  # jsonl -> snippet
     last_refresh: float = 0.0
     # Concurrency: the refresh worker rebuilds rows_all/procs on a background
     # thread; the UI thread reads them under `lock`. `wake` lets handlers ask
@@ -188,6 +190,8 @@ def _apply_filters(state: State) -> None:
     if state.tag_filter:
         tag = state.tag_filter.lower()
         out = [r for r in out if any(t.lower() == tag for t in r.tags)]
+    if state.content_query:
+        out = [r for r in out if r.jsonl in state.content_hits]
     if state.search_query:
         q = state.search_query.lower()
         exact, subseq = [], []
@@ -275,9 +279,12 @@ def _draw_row(stdscr, y: int, r: SessionRow, selected: bool,
     hcfg = next((h for h in state.cfg.harnesses if h.name == r.harness), None)
     letter = hcfg.label if hcfg else "?"
 
+    # Content grep replaces the title with the matching conversation line.
+    title = state.content_hits.get(r.jsonl, r.display_title) if state.content_query else r.display_title
+
     prefix = f" {st:<2} "
     letter_slot = f"{letter:<2}"
-    rest = f" {age:<5} {r.msgs:>5}  {cwd_s:<{cwd_w}} {r.display_title}"
+    rest = f" {age:<5} {r.msgs:>5}  {cwd_s:<{cwd_w}} {title}"
 
     row_attr = curses.A_NORMAL
     if selected:
@@ -295,13 +302,14 @@ def _draw_row(stdscr, y: int, r: SessionRow, selected: bool,
         pass
 
     # Bold the characters that matched the active search so the user can see WHY.
-    if state.search_query:
+    hl_query = state.search_query or state.content_query
+    if hl_query:
         # Column offsets: prefix + letter + " age>5 msgs>5  " then cwd<cwd_w then " " then title.
         static_mid = f" {age:<5} {r.msgs:>5}  "
         cwd_start = len(prefix) + len(letter_slot) + len(static_mid)
         title_start = cwd_start + cwd_w + 1
-        _highlight(stdscr, y, cwd_start, cwd_s, state.search_query, row_attr)
-        _highlight(stdscr, y, title_start, r.display_title, state.search_query, row_attr)
+        _highlight(stdscr, y, cwd_start, cwd_s, hl_query, row_attr)
+        _highlight(stdscr, y, title_start, title, hl_query, row_attr)
 
 
 def _highlight(stdscr, y: int, x: int, text: str, query: str, base_attr: int) -> None:
@@ -336,13 +344,15 @@ def _draw_footer(stdscr, state: State, pairs: dict[str, int], h: int, w: int) ->
         bits = [f"{len(state.rows)} shown", f"{sum(1 for r in state.rows if r.active)} active"]
         if state.search_query:
             bits.insert(0, f"search={state.search_query!r}")
+        if state.content_query:
+            bits.insert(0, f"grep={state.content_query!r}")
         if state.tag_filter:
             bits.insert(0, f"tag={state.tag_filter}")
         if not state.search_query and not state.tag_filter and state.rows and state.rows[state.sel].tags:
             bits.append("tags: " + " ".join("#" + t for t in state.rows[state.sel].tags))
         status = " · ".join(bits)
     stdscr.addnstr(h - 2, 0, status.ljust(w - 1), w - 1, curses.color_pair(pairs["_footer"]))
-    foot_text = " ↑↓ nav · ⏎ resume · t tmux · v view · / search · ? AI search · r rename · # tags · F filter · a active · 1-4 · K kill · q quit "
+    foot_text = " ↑↓ nav · ⏎ resume · t tmux · v view · / search · g grep · ? AI search · r rename · # tags · F filter · a active · 1-4 · K kill · q quit "
     foot = _marquee(foot_text, w - 1, time.time())
     stdscr.addnstr(h - 1, 0, foot, w - 1, curses.A_REVERSE)
 
@@ -474,19 +484,21 @@ def _find_matches(rendered: list[tuple[int, str]], query: str) -> list[int]:
     return [i for i, (_, line) in enumerate(rendered) if q in line.lower()]
 
 
-def _tail_view(stdscr, state: State, pairs: dict[str, int], row: SessionRow) -> None:
+def _tail_view(stdscr, state: State, pairs: dict[str, int], row: SessionRow,
+               initial_query: str = "") -> None:
     adapter = state.adapters.get(row.harness)
     if adapter is None:
         return
     stdscr.nodelay(True)
     last_mtime = -1.0
-    follow = True
+    follow = not initial_query  # jump to the first match instead of the tail
     scroll = 0
     rendered: list[tuple[int, str]] = []
-    # In-conversation search state
-    search_query = ""
+    # In-conversation search state (pre-seeded by a list-view grep, if any)
+    search_query = initial_query
     matches: list[int] = []
     match_idx = 0
+    jump_to_first = bool(initial_query)
 
     while True:
         try:
@@ -500,7 +512,10 @@ def _tail_view(stdscr, state: State, pairs: dict[str, int], row: SessionRow) -> 
             rendered = _tail_render(adapter, row, pairs, max(20, w - 10))
             matches = _find_matches(rendered, search_query)
             match_idx = min(match_idx, len(matches) - 1) if matches else 0
-            if follow:
+            if jump_to_first and matches:
+                scroll = max(0, matches[0] - body_h // 2)
+                jump_to_first = False
+            elif follow:
                 scroll = max(0, len(rendered) - body_h)
 
         stdscr.erase()
@@ -859,6 +874,33 @@ def _focus_bare_tty(state: State, row: SessionRow) -> None:
     return None
 
 
+def _handle_content_grep(stdscr, state: State) -> None:
+    """g: grep every session's conversation log for a keyword. Matching rows
+    show the matching line in place of their title; `v` on a hit opens the
+    tail view with the query pre-loaded so n/N jump between occurrences."""
+    raw = _prompt_text(stdscr, "grep conversations (empty to clear)", default=state.content_query)
+    if raw is None:
+        state.msg = "· cancelled"
+        return
+    q = raw.strip()
+    if not q:
+        state.content_query = ""
+        state.content_hits = {}
+        with state.lock:
+            _apply_filters(state)
+        state.msg = "· grep cleared"
+        return
+    with state.lock:
+        rows = list(state.rows_all)
+    hits = grep.grep_sessions(rows, state.adapters, q)
+    state.content_query = q
+    state.content_hits = hits
+    with state.lock:
+        _apply_filters(state)
+        state.sel = 0
+    state.msg = f"· grep={q!r}  {len(state.rows)} session(s)"
+
+
 def _handle_search(stdscr, state: State) -> None:
     """/: enter live-search mode. _tui main loop routes subsequent keys to
     _live_search_step until the user hits Enter or Esc."""
@@ -1208,23 +1250,32 @@ def _event_loop(stdscr, state, pairs, tab_order, tab_keys) -> Optional[tuple[str
             _handle_tag_filter(stdscr, state)
         elif c == ord('/'):
             _handle_search(stdscr, state)
+        elif c == ord('g'):
+            _handle_content_grep(stdscr, state)
         elif c == ord('?'):
             action = _handle_ask(stdscr, state, pairs)
             if action is not None:
                 return action
-        elif c == 27:  # Esc — clear search → tag → (none)
+        elif c == 27:  # Esc — clear search → grep → tag → (none)
             if state.search_query:
                 state.search_query = ""
                 with state.lock:
                     _apply_filters(state)
                 state.msg = "· search cleared"
+            elif state.content_query:
+                state.content_query = ""
+                state.content_hits = {}
+                with state.lock:
+                    _apply_filters(state)
+                state.msg = "· grep cleared"
             elif state.tag_filter:
                 state.tag_filter = ""
                 with state.lock:
                     _apply_filters(state)
                 state.msg = "· filter cleared"
         elif c == ord('v') and state.rows:
-            _tail_view(stdscr, state, pairs, state.rows[state.sel])
+            _tail_view(stdscr, state, pairs, state.rows[state.sel],
+                       initial_query=state.content_query)
             stdscr.nodelay(True)
         elif c == ord('t'):
             action = _handle_tmux(stdscr, state)
