@@ -41,6 +41,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "refresh_interval": 2.0,
         "ai_title_interval": 3.0,
         "active_mtime_window_sec": 90,
+        # "session" = cd into the session's own directory on resume (default).
+        # "launch"  = stay in the directory htv was launched from.
+        "cd_on_resume": "session",
     },
     "ai": {
         "command": ["pi", "-p"],
@@ -102,6 +105,9 @@ class AppConfig:
     refresh_interval: float = 2.0
     ai_title_interval: float = 3.0
     active_mtime_window_sec: int = 90
+    # "session" (default) = cd into the session's cwd on resume.
+    # "launch" = stay in the directory htv was launched from.
+    cd_on_resume: str = "session"
     # Legacy: shelling out to an AI CLI. Still parsed for backward-compat but
     # the `?` ask flow now uses ai_provider + ai_model + ai_api_key directly.
     ai_command: list[str] = field(default_factory=list)
@@ -157,6 +163,7 @@ def _parse(raw: dict[str, Any]) -> AppConfig:
         refresh_interval=float(app.get("refresh_interval", 2.0)),
         ai_title_interval=float(app.get("ai_title_interval", 3.0)),
         active_mtime_window_sec=int(app.get("active_mtime_window_sec", 90)),
+        cd_on_resume=str(app.get("cd_on_resume", "session")),
         ai_command=list(ai.get("command") or []),
         ai_timeout=int(ai.get("timeout", 45)),
         ai_provider=str(ai.get("provider", "anthropic")),

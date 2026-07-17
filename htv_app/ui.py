@@ -45,6 +45,8 @@ _log.addHandler(_log_handler)
 class State:
     cfg: AppConfig
     adapters: dict[str, Adapter] = field(default_factory=dict)
+    # Directory htv was launched from; used when cd_on_resume = "launch".
+    launch_cwd: str = field(default_factory=os.getcwd)
     rows_all: list[SessionRow] = field(default_factory=list)
     rows: list[SessionRow] = field(default_factory=list)          # post-filter
     procs: ProcIndex = field(default_factory=ProcIndex)
@@ -699,6 +701,15 @@ def _handle_active_modal(stdscr, state: State, pairs: dict[str, int], row: Sessi
         stdscr.nodelay(True)
 
 
+def _resume_cwd(state: State, row: SessionRow) -> str:
+    """Directory to cd into when resuming `row`.
+    cd_on_resume = "launch" keeps us where htv was started; anything else
+    (default "session") uses the session's own cwd."""
+    if state.cfg.cd_on_resume == "launch":
+        return state.launch_cwd
+    return row.cwd
+
+
 def _handle_enter(stdscr, state: State, pairs: dict[str, int]) -> Optional[tuple[str, Any]]:
     """Enter key.
     * Idle session → return a resume action (caller chdir+execvp's the harness CLI)
@@ -716,7 +727,7 @@ def _handle_enter(stdscr, state: State, pairs: dict[str, int]) -> Optional[tuple
     if not argv:
         state.msg = "· no resume_cmd configured"
         return None
-    return ("resume", {"cwd": row.cwd, "argv": argv, "sid": row.sid, "harness": row.harness})
+    return ("resume", {"cwd": _resume_cwd(state, row), "argv": argv, "sid": row.sid, "harness": row.harness})
 
 
 def _handle_new_tab(state: State) -> None:
@@ -749,7 +760,7 @@ def _handle_new_tab(state: State) -> None:
     # can drop it into `sh -c {resume}` inside their new-tab command.
     from .adapters.base import _shell_quote
     placeholders = {
-        "cwd": row.cwd,
+        "cwd": _resume_cwd(state, row),
         "sid": row.sid,
         "title": row.display_title,
         "harness": row.harness,
@@ -833,7 +844,7 @@ def _handle_tmux(stdscr, state: State) -> Optional[tuple[str, Any]]:
         state.msg = "· cancelled"; return None
     # Sanitize: tmux session names can't contain . : or whitespace.
     name = name.replace(".", "-").replace(":", "-").replace(" ", "-")
-    ok, msg = tmux_util.create_session(name, row.cwd, argv)
+    ok, msg = tmux_util.create_session(name, _resume_cwd(state, row), argv)
     if not ok:
         state.msg = f"· tmux: {msg}"; return None
     return ("tmux-attach", {"target": name, "is_pane": False})
@@ -1127,7 +1138,7 @@ def _ask_results_modal(stdscr, state: State, pairs: dict[str, int],
                 if not argv:
                     state.msg = "· no resume_cmd configured"
                     continue
-                return ("resume", {"cwd": row.cwd, "argv": argv,
+                return ("resume", {"cwd": _resume_cwd(state, row), "argv": argv,
                                    "sid": row.sid, "harness": row.harness})
             elif c == ord('v'):
                 row = rows_by_sid.get(matches[sel].sid)

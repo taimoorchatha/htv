@@ -11,6 +11,10 @@ ai_title_interval = 3.0
 # seconds AND we can find a matching harness process in the session's cwd.
 # (Kiro uses .lock files and ignores this window.)
 active_mtime_window_sec = 90
+# Where to land when you resume a session (Enter / t / n).
+#   "session": cd into the session's own working directory (default)
+#   "launch":  stay in the directory htv was launched from
+cd_on_resume = "session"
 
 [ai]
 # CLI command used to generate titles and answer /-search queries.
@@ -114,28 +118,28 @@ command = []
 # ------------------------------------------------------------------
 
 [harnesses.kiro]
-kind         = "kiro"
-enabled      = true
-session_dir  = "~/.kiro/sessions/cli"
-resume_cmd   = ["kiro-cli", "chat", "--resume-id", "{sid}"]
-label        = "K"
-color        = "green"
+kind = "kiro"
+enabled = true
+session_dir = "~/.kiro/sessions/cli"
+resume_cmd = ["kiro-cli", "chat", "--resume-id", "{sid}"]
+label = "K"
+color = "green"
 
 [harnesses.claude]
-kind         = "claude"
-enabled      = true
+kind = "claude"
+enabled = true
 projects_dir = "~/.claude/projects"
-resume_cmd   = ["claude", "--resume", "{sid}"]
-label        = "CC"
-color        = "magenta"
+resume_cmd = ["claude", "--resume", "{sid}"]
+label = "CC"
+color = "magenta"
 
 [harnesses.pi]
-kind         = "pi"
-enabled      = true
+kind = "pi"
+enabled = true
 sessions_dir = "~/.pi/agent/sessions"
-resume_cmd   = ["pi", "--session", "{sid}"]
-label        = "pi"
-color        = "cyan"
+resume_cmd = ["pi", "--session", "{sid}"]
+label = "pi"
+color = "cyan"
 # Set to true if `pi` lives behind a lazy-loaded version manager (nvm,
 # asdf, mise, pyenv, rbenv) or is defined as a shell function/alias.
 # When true, htv invokes `$SHELL -i -c 'exec pi --session ...'` instead of
