@@ -354,7 +354,7 @@ def _draw_footer(stdscr, state: State, pairs: dict[str, int], h: int, w: int) ->
             bits.append("tags: " + " ".join("#" + t for t in state.rows[state.sel].tags))
         status = " · ".join(bits)
     stdscr.addnstr(h - 2, 0, status.ljust(w - 1), w - 1, curses.color_pair(pairs["_footer"]))
-    foot_text = " ↑↓ nav · ⏎ resume · t tmux · v view · / search · g grep · ? AI search · r rename · # tags · F filter · a active · 1-4 · K kill · q quit "
+    foot_text = " ↑↓ nav · ⏎ resume · t tmux · v view · / search · g grep · ? AI search · r rename · # tags · F filter · a active · 1-4 · c config · K kill · q quit "
     foot = _marquee(foot_text, w - 1, time.time())
     stdscr.addnstr(h - 1, 0, foot, w - 1, curses.A_REVERSE)
 
@@ -1016,6 +1016,81 @@ def _ensure_ask_consent(stdscr, state: State) -> bool:
     return True
 
 
+def _config_lines(state: State) -> list[str]:
+    """Human-readable dump of the live config for the viewer modal."""
+    from .config import CONFIG_PATH
+    cfg = state.cfg
+    exists = os.path.exists(CONFIG_PATH)
+    lines = [
+        f"file: {CONFIG_PATH}" + ("" if exists else "  (not created yet — defaults in use)"),
+        "",
+        "[app]",
+        f"  refresh_interval        = {cfg.refresh_interval}",
+        f"  ai_title_interval       = {cfg.ai_title_interval}",
+        f"  active_mtime_window_sec = {cfg.active_mtime_window_sec}",
+        f"  cd_on_resume            = {cfg.cd_on_resume!r}   (session | launch)",
+        "",
+        "[ai]",
+        f"  provider = {cfg.ai_provider!r}",
+        f"  model    = {cfg.ai_model!r}",
+        f"  api_key  = {'set' if (cfg.ai_api_key or os.environ.get('ANTHROPIC_API_KEY')) else 'unset (uses ANTHROPIC_API_KEY)'}",
+        f"  timeout  = {cfg.ai_timeout}",
+        "",
+        "[focus]",
+        f"  command = {' '.join(cfg.focus_command) if cfg.focus_command else '(disabled)'}",
+        "",
+        "[new_tab]",
+        f"  command = {' '.join(cfg.new_tab_command) if cfg.new_tab_command else '(disabled)'}",
+        "",
+    ]
+    for h in cfg.harnesses:
+        state_str = "enabled" if h.enabled else "disabled"
+        lines.append(f"[harnesses.{h.name}]  ({state_str})")
+        lines.append(f"  kind  = {h.kind!r}   label = {h.label!r}   color = {h.color!r}")
+        if h.resume_cmd:
+            lines.append(f"  resume_cmd = {' '.join(h.resume_cmd)}")
+        if h.resume_via_shell:
+            lines.append("  resume_via_shell = true")
+        for k, v in h.extra.items():
+            lines.append(f"  {k} = {v!r}")
+        lines.append("")
+    if cfg.raw.get("_load_error"):
+        lines += [f"load error: {cfg.raw['_load_error']}", ""]
+    lines.append("Edit the file above to change these. Restart htv to apply.")
+    return lines
+
+
+def _handle_config(stdscr, state: State) -> None:
+    """`c` key: read-only, scrollable modal listing every live config value
+    and the path of the file to edit."""
+    lines = _config_lines(state)
+    top = 0
+    stdscr.nodelay(False)
+    try:
+        while True:
+            h, _w = stdscr.getmaxyx()
+            body_h = max(1, min(h - 2, len(lines) + 3) - 3)
+            top = max(0, min(top, max(0, len(lines) - body_h)))
+            more = " ↓ more" if top + body_h < len(lines) else ""
+            window = lines[top:top + body_h]
+            window = window + ["", f"  ↑↓/jk scroll · Esc close{more}"]
+            _draw_modal_box(stdscr, "config", window)
+            stdscr.refresh()
+            c = stdscr.getch()
+            if c in (27, ord('q')):
+                return
+            if c in (curses.KEY_UP, ord('k')):
+                top = max(0, top - 1)
+            elif c in (curses.KEY_DOWN, ord('j')):
+                top += 1
+            elif c == curses.KEY_NPAGE:
+                top += body_h
+            elif c == curses.KEY_PPAGE:
+                top = max(0, top - body_h)
+    finally:
+        stdscr.nodelay(True)
+
+
 def _draw_modal_box(stdscr, title: str, lines: list[str], sel: int = -1) -> tuple[int, int, int]:
     """Draw a centered modal box. Returns (y0, x0, box_w) for callers that
     need to add a cursor or extra content after drawing."""
@@ -1263,6 +1338,9 @@ def _event_loop(stdscr, state, pairs, tab_order, tab_keys) -> Optional[tuple[str
             _handle_search(stdscr, state)
         elif c == ord('g'):
             _handle_content_grep(stdscr, state)
+        elif c == ord('c'):
+            _handle_config(stdscr, state)
+            stdscr.nodelay(True)
         elif c == ord('?'):
             action = _handle_ask(stdscr, state, pairs)
             if action is not None:
