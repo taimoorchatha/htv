@@ -1,6 +1,9 @@
-# htv - (harnesstv)
+# htv (harnesstv)
 
-> **htop for your AI coding sessions.** One terminal dashboard for every Claude Code, pi, and Kiro session running on your machine.
+[![CI](https://github.com/taimoorchatha/htv/actions/workflows/ci.yml/badge.svg)](https://github.com/taimoorchatha/htv/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+> **htop for your AI coding sessions.** One terminal dashboard for every Claude Code, pi and Kiro session on your machine.
 
 ![htv demo: browsing, searching and grepping made-up sessions](docs/demo.gif)
 
@@ -8,22 +11,15 @@
 
 If you use AI coding agents across many directories, you've already lost track of your sessions. They're all somewhere, but you don't remember where, and `claude --resume` on one that's *already running* silently forks it.
 
-htv answers "what's running where?" One list, every directory, every harness, live activity, with a guard that refuses to re-resume an already-running session.
-
-## What you get
-
-- **Every session on your machine in one list.** Sorted by recency, filterable by harness, searchable as you type. The 3-day-old chat you forgot about in `~/code/infra` is right there.
-- **Name and tag what matters.** Press `r` to rename a session, `#` to tag it (`oncall`, `auth`, `wip`, whatever). `F` filters to a tag instantly. Tags live in a sidecar file — htv never touches the harness's own session files.
-- **No accidental forks.** A live session shows a `●` and a modal on Enter with pid/tty/tmux/window info, so you take over the existing session instead of starting a duplicate.
-- **One keystroke to take it over.** `Enter` to resume in this terminal, `t` to jump to its existing tmux pane or terminal window, `v` to read the conversation without opening it.
-- **Multi-harness from day one.** Claude Code, pi, Kiro; Codex when it ships. Adapter-based, ~200 LOC to add a new one.
+htv answers "what's running where?" One list, every directory, every harness, live activity, and a guard that refuses to re-resume a session that's already running.
 
 ## Install
 
-Python 3.11+ (for `tomllib`). Stdlib only, no runtime dependencies.
+Python 3.11+ on Linux or macOS. Stdlib only, no runtime dependencies.
 
 ```sh
 pip install --user git+https://github.com/taimoorchatha/htv
+htv doctor   # prints config + what each adapter found, no TUI
 htv
 ```
 
@@ -32,128 +28,87 @@ Or from source:
 ```sh
 git clone https://github.com/taimoorchatha/htv ~/workspace/htv
 ln -s ~/workspace/htv/bin/htv ~/bin/htv
-htv
 ```
 
-First run drops [`config.example.toml`](config.example.toml) at `~/.config/htv/config.toml`.
+The first run writes [`config.example.toml`](config.example.toml) to `~/.config/htv/config.toml`.
 
-### `htv: command not found` after `pip install`?
+<details>
+<summary><code>htv: command not found</code> after <code>pip install</code>?</summary>
 
-Pip installs the `htv` script into your Python user-base `bin/` directory, which isn't always on `$PATH`. Find the right directory and add it:
-
-```sh
-# Show where pip put it:
-python3 -m site --user-base
-```
-
-Append `/bin` to that path and add it to your shell rc. The common defaults:
+Pip puts the script in your Python user-base `bin/`, which isn't always on `$PATH`. `python3 -m site --user-base` shows where; append `/bin` and add it to your shell rc:
 
 | Environment | Add to `~/.zshrc` / `~/.bashrc` |
 |---|---|
-| **macOS, Python.org installer** | `export PATH="$HOME/Library/Python/3.13/bin:$PATH"` |
-| **macOS, Homebrew Python** | `export PATH="$(brew --prefix)/opt/python@3.13/libexec/bin:$PATH"` (or just `$(brew --prefix)/bin` if you used `brew install python`) |
-| **Linux** | `export PATH="$HOME/.local/bin:$PATH"` |
+| macOS, Python.org installer | `export PATH="$HOME/Library/Python/3.13/bin:$PATH"` |
+| macOS, Homebrew Python | `export PATH="$(brew --prefix)/opt/python@3.13/libexec/bin:$PATH"` |
+| Linux | `export PATH="$HOME/.local/bin:$PATH"` |
 
-*(Fittingly, you can also just paste this whole section into your AI of choice and have it figure out which row is yours.)*
+Open a new terminal and run `htv doctor` to confirm.
+</details>
 
-Then `source ~/.zshrc` (or open a new terminal) and `htv` should resolve. Run `htv doctor` to confirm — it prints config + adapter status without entering the TUI.
+## Features
 
-## Platform support
-
-Works on **Linux** and **macOS**. macOS uses `ps` + batched `lsof` instead of `/proc` (~590ms per scan, on a background thread so the UI never blocks).
-
-For `t` (focus the terminal window of an active session), htv shells out to a command you configure in `[focus]`. Kitty has surgical window targeting via `kitten @ ls`; iTerm2 targets the exact session by `tty`; Ghostty / Terminal.app currently activate the app only. Hyprland, Sway, X11/wmctrl, and GNOME (with [Window Calls](https://github.com/ickyicky/window-calls)) work in theory, recipes for every terminal/WM live in [`config.example.toml`](config.example.toml).
-
-## Enter and t, two ways to take over
-
-- **`Enter`**, resume in the *current* terminal. htv `exec`s the harness CLI in place; you're inside the session in the same window. When you quit you land in your shell, not back in htv.
-- **`t`**, go to where it's already running. If the session is in a tmux pane, `tmux switch-client` to it. If it's a bare tty (no tmux), run your `focus.command` to focus that terminal window. If the session is idle, spawn a detached tmux session running the resume argv.
-
-Both refuse to re-resume an already-active session. On Active sessions, `Enter` shows a modal so you see what's actually holding it:
-
-```
-╭─ already running ─────────────────────────────╮
-│ Session:   fix cagg timeout                   │
-│ Harness:   pi                                 │
-│                                               │
-│ Running in pid 46473                          │
-│ tty:       /dev/pts/17                        │
-│ in tmux:   no (bare tty)                      │
-│ kitty win: 1                                  │
-│                                               │
-│ What do you want to do?                       │
-│   [t]    tmux attach / focus the window       │
-│   [K]    kill pid 46473 (then Enter to resume) │
-│   [v]    view conversation tail (read-only)   │
-│   [esc]  cancel                               │
-╰───────────────────────────────────────────────╯
-```
-
-This prevents the silent-fork bug where `claude --resume <sid>` on an already-running session creates an orphan conversation.
+- **Every session in one list.** Sorted by recency, live sessions first, with a tab per harness.
+- **Find anything.** `/` filters by name, title and directory as you type. `g` greps the full text of every conversation and shows the matching line. `?` asks Claude in plain English (opt-in, see below).
+- **No accidental forks.** A live session shows `●`. `Enter` on it opens a modal with its pid, tty, tmux pane and kitty window instead of starting a second copy.
+- **One key to take over.** `Enter` resumes an idle session in this terminal. `t` jumps to the tmux pane or terminal window where it's running, or starts it in a new tmux session.
+- **Read without resuming.** `v` opens a live, searchable view of the conversation.
+- **Names and tags.** `r` renames, `#` tags, `F` filters by tag. They're stored in a sidecar file next to each session; htv never writes to the harness's own files.
 
 ## Keybindings
 
-### List view
+List view:
 
 | Key | Action |
 |---|---|
-| `↑` `↓` / `j` `k` | Navigate |
-| `1` `2` `3` `4` / `Tab` / `Shift-Tab` | Switch tabs (All / Kiro / Claude / Pi) |
-| `Enter` | Idle: resume in current terminal. Active: open the modal above. |
-| `t` | Tmux attach / focus window / create new tmux session |
-| `v` | Live tail of the selected session's JSONL |
-| `/` | Live fuzzy search (name + title + cwd). Type to filter in real time. |
-| `r` | Rename the session (sidecar) |
-| `#` | Edit tags (comma-separated) |
-| `F` | Filter list to sessions matching a tag |
-| `Esc` | Clear the most recent filter (search → tag → none) |
-| `a` | Toggle show-active |
-| `K` | `SIGTERM` the process holding an active session |
+| `↑` `↓` / `j` `k` | Move |
+| `1`-`4` / `Tab` / `Shift-Tab` | Switch tab (All / Kiro / Claude / Pi) |
+| `Enter` | Idle: resume here. Live: show what's holding it. |
+| `t` | Jump to its tmux pane or window, or start it in a new tmux session |
+| `v` | View the conversation |
+| `/` | Live search on name, title and directory |
+| `g` | Grep every conversation's text |
+| `?` | AI search (Anthropic API, asks first) |
+| `r` / `#` / `F` | Rename / edit tags / filter by tag |
+| `a` | Show or hide live sessions |
+| `c` | Show the live config and its file path |
+| `K` | Send `SIGTERM` to a live session's process |
+| `Esc` | Clear search, then grep, then tag filter |
 | `q` | Quit |
 
-### Tail view
+Conversation view:
 
 | Key | Action |
 |---|---|
-| `↑` `↓` / `j` `k` / `PgUp` / `PgDn` | Scroll |
-| `g` / `G` | Jump to top / bottom |
-| `f` | Toggle auto-follow |
-| `/` | Search within the conversation |
-| `n` / `N` | Next / previous match |
-| `q` / `Esc` | Back to list |
+| `↑` `↓` / `j` `k` / `PgUp` `PgDn` | Scroll |
+| `g` / `G` | Top / bottom |
+| `f` | Toggle follow |
+| `/`, then `n` / `N` | Find, next / previous match |
+| `q` / `Esc` | Back |
 
-## How it works
+## Platform support
 
-- **Active detection.** Kiro writes a `.lock` file with the holding PID, we trust it. Claude and pi don't lock, so htv builds a per-refresh process index (Linux: `/proc/*/cwd`; macOS: `ps -axo pid=,comm=` + batched `lsof`) and matches by cwd. For each cwd with a live harness process, the newest jsonl in that cwd is marked active.
-- **Refresh is on a background thread**, so a 600ms-on-macOS scan never blocks the UI. Keypress-to-redraw latency is ~50ms.
-- **Per-jsonl row counts are cached** keyed on `(mtime_ns, size)` so we don't re-parse 16-MB conversation files every tick.
-- **Read-only on upstream stores.** User-defined names and tags live in a `<base>.htv-meta.json` sidecar next to the JSONL. Delete the jsonl, the sidecar goes with it.
+- **Linux and macOS.** Live detection reads `/proc` on Linux and `ps` + one batched `lsof` on macOS, on a background thread so the UI never waits.
+- **Terminal focus (`t` on a live session outside tmux)** runs the `[focus] command` you configure. kitty targets the exact window and iTerm2 the exact session by tty; Ghostty and Terminal.app only bring the app forward. Recipes, including Linux window managers, are in [`config.example.toml`](config.example.toml).
+- Windows isn't supported (no stdlib `curses`).
 
 ## Configuration
 
-See [`config.example.toml`](config.example.toml) for the full schema. The flags worth knowing:
+Everything lives in `~/.config/htv/config.toml`; see [`config.example.toml`](config.example.toml) for every key. The ones worth knowing:
 
-- `resume_cmd` (per harness), templated with `{sid}`, `{cwd}`, `{jsonl}`.
-- `resume_via_shell = true` (per harness), set this if your harness binary lives behind nvm / asdf / mise / pyenv / rbenv. htv will exec `$SHELL -i -c 'exec ...'` instead of calling `execvp` directly, so lazy-loaders and shell functions fire first. *Symptom this fixes: pressing `Enter` prints `not found: 'pi'` even though `which pi` works in that terminal.*
-- `[focus] command`, what to run when `t` needs to focus the terminal of an active bare-tty session. Placeholders: `{pid}` `{tty}` `{title}` `{comm}` `{win_id}`.
-- `[new_tab] command`, wired but the `n` keybinding is currently disabled while we sort out a reliable cross-terminal spawn flow ([#15](https://github.com/taimoorchatha/htv/issues/15)). Placeholders: `{cwd}` `{sid}` `{title}` `{harness}` `{resume}`.
-
-Recipes for kitty / iTerm2 / Ghostty / Terminal.app / tmux / Hyprland / Sway / X11 live in [`config.example.toml`](config.example.toml).
+- `[harnesses.<name>] resume_cmd`, templated with `{sid}`, `{cwd}`, `{jsonl}`.
+- `resume_via_shell = true` (per harness) if the binary lives behind nvm / asdf / mise / pyenv / rbenv. htv then runs `$SHELL -i -c 'exec ...'` so lazy loaders fire first. Symptom it fixes: `Enter` prints `not found: 'pi'` though `which pi` works.
+- `[app] cd_on_resume`: `"session"` (default) resumes in the session's directory, `"launch"` stays where you started htv.
+- `[focus] command`, with `{pid}` `{tty}` `{title}` `{comm}` `{win_id}`.
+- `[ai] model` and `api_key` for `?`. With no key set, htv uses `ANTHROPIC_API_KEY` or asks for one. The first `?` asks before sending titles, directories and first prompts to Anthropic.
 
 ## Adding a harness
 
-~200 LOC in `htv_app/adapters/`. Implement `list_sessions(procs) -> [SessionRow]` and `tail_entries(row) -> [(kind, text)]`, register it, drop a `[harnesses.<name>]` block in your config. See `htv_app/adapters/pi.py` for a worked example.
+Write an adapter in `htv_app/adapters/`: implement `list_sessions(procs) -> [SessionRow]` and `tail_entries(row) -> [(kind, text)]`, call `register()`, and add a `[harnesses.<name>]` block to your config. [`pi.py`](htv_app/adapters/pi.py) is a complete example in about 200 lines.
 
-## Roadmap
+## Contributing
 
-Open on the [tracker](https://github.com/taimoorchatha/htv/issues):
-
-| Priority | Issue |
-|---|---|
-| P1 | [#3](https://github.com/taimoorchatha/htv/issues/3) Summarize-this-session on demand (ask-htv) |
-| P2 | [#15](https://github.com/taimoorchatha/htv/issues/15) restore `n` new-tab · [#8](https://github.com/taimoorchatha/htv/issues/8) codex adapter · [#4](https://github.com/taimoorchatha/htv/issues/4) sort by column · [#5](https://github.com/taimoorchatha/htv/issues/5) tail-view live-search |
-| P3 | [#2](https://github.com/taimoorchatha/htv/issues/2) AI titles · [#7](https://github.com/taimoorchatha/htv/issues/7) search conversation content · [#9](https://github.com/taimoorchatha/htv/issues/9) fs watcher · [#6](https://github.com/taimoorchatha/htv/issues/6) tail title searchable |
-| P4 | [#10](https://github.com/taimoorchatha/htv/issues/10) demo GIF |
+Issues and PRs are welcome. Run the tests with `python3 -m unittest discover -s tests` (stdlib only), and `bin/install-hooks` for the local review gate. Open work is on the [issue tracker](https://github.com/taimoorchatha/htv/issues).
 
 ## License
 
