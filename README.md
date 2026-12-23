@@ -2,27 +2,7 @@
 
 > **htop for your AI coding sessions.** One terminal dashboard for every Claude Code, pi, and Kiro session running on your machine.
 
-<!-- TODO: replace this static screenshot with the recorded demo GIF (issue #10). -->
-
-```
-┌─ htv 0.1 ────────────────────────────────────────────────────────────────────┐
-│  All (185)  Claude (161)  pi (24)  Kiro (0)                                  │
-│  ST H   AGE  MSG   CWD                          TITLE                        │
-│  ● pi   2s   251  ~/code/api-server           fix the rate-limiter regress…  │
-│  ● CC  19h   176  ~/code/web                  ship the onboarding redesign   │
-│  ● pi  19h   169  ~/code/infra/terraform      debug the staging vpc peering  │
-│  · pi   1d   100  ~/code/data-pipeline        backfill last quarter's events │
-│  · pi   2d    27  ~/code/cli-tools            add --json flag to the report  │
-│  · CC   2d   140  ~/code/mobile               investigate the ios crash log  │
-│  · CC   4d   659  ~/code/web                  [Request interrupted by user]  │
-│  · pi   4d   155  ~/notes                     (no title)                     │
-│                                                                              │
-│  185 shown · 3 active                                                        │
-│  ↑↓ nav  ⏎ resume  t tmux  v view  / search  r rename  q quit                │
-└──────────────────────────────────────────────────────────────────────────────┘
-
-  ● = live process holding this session    · = idle
-```
+![htv demo: browsing, searching and grepping made-up sessions](docs/demo.gif)
 
 ## Why
 
