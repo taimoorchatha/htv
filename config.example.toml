@@ -17,11 +17,12 @@ active_mtime_window_sec = 90
 cd_on_resume = "session"
 
 [ai]
-# CLI command used to generate titles and answer /-search queries.
-# The prompt is passed as a single argv string on the end.
-# Set command = [] to disable all AI features.
-command = ["pi", "-p"]
-timeout = 45
+# Used only by `?` (AI search). It sends session titles, directories and first
+# prompts to the Anthropic API, and asks once before the first call.
+# The key comes from $ANTHROPIC_API_KEY; if that's unset, the first `?` asks
+# for one and saves it in this section.
+provider = "anthropic"
+model = "claude-haiku-4-5"
 
 [focus]
 # When a session is active but NOT in a tmux pane, this command is run to
